@@ -1,0 +1,62 @@
+{
+  "id": "020-duplicate-webhooks",
+  "number": "020",
+  "title": "Duplicate Orders from Webhooks",
+  "summary": "Some customers pay once but receive two parcels: the payment webhook creates an order every time it is delivered.",
+  "difficulty": "Advanced",
+  "type": "Debug",
+  "estimatedMinutes": 45,
+  "stack": [
+    "NestJS",
+    "TypeScript",
+    "PostgreSQL"
+  ],
+  "skills": [
+    "webhooks",
+    "idempotency",
+    "transactions",
+    "concurrency",
+    "PostgreSQL",
+    "debugging"
+  ],
+  "status": "live",
+  "incident": "Kettle & Crumb creates orders when MockPay, its payment provider, calls the shop's webhook. A customer in the Highlands paid £64.00 once for a hand grinder and received two parcels. MockPay shows one payment; the shop's database shows two orders for it, four seconds apart. Most customers are fine.",
+  "expectedBehavior": [
+    "Each successful payment produces exactly one order and one parcel, however many times MockPay delivers its event.",
+    "A repeated delivery of an event the shop has already handled is answered with 200, so MockPay stops retrying, and creates nothing.",
+    "Deliveries of the same event that arrive at the same moment still produce one order, and a delivery that fails part-way leaves nothing behind, so the retry can complete it."
+  ],
+  "evidence": [
+    "orders: id=3 payment_event_id=evt_1Kc8ZqA03 pi_7Hq2Lm03 isla.mackay@kettle.test 14:15:03",
+    "orders: id=4 payment_event_id=evt_1Kc8ZqA03 pi_7Hq2Lm03 isla.mackay@kettle.test 14:15:07",
+    "[MockPay] evt_1Kc8ZqA03 attempt 1 timed out after 3000ms; retrying in 1000ms",
+    "[MockPay] evt_1Kc8ZqA03 attempt 2 -> 200 in 158ms"
+  ],
+  "evidenceTitle": "orders table and MockPay delivery log · 30 Nov 14:15",
+  "mission": "Replay MockPay's deliveries, explain how one payment became two orders, then make the webhook handler idempotent so every payment creates exactly one order, even when the same event arrives repeatedly or at the same moment.",
+  "hints": [
+    "Line up MockPay's delivery log with the order timestamps. What was the shop still doing when MockPay gave up on the first attempt, and what did MockPay send next?",
+    "What does the handler know about an event it has already processed? Nothing in the database stops a second order for the same payment_event_id, and checking first with a SELECT still lets two simultaneous deliveries through.",
+    "Store each event id under a unique constraint (for example a webhook_events table with the id as primary key, INSERT ... ON CONFLICT DO NOTHING) in the same transaction as the order and parcel, and answer repeats with 200."
+  ],
+  "prerequisites": "You need Node.js 20+, npm, and Docker with Compose or PostgreSQL 16.",
+  "setup": [
+    {
+      "title": "Install dependencies",
+      "commands": "npm ci\ncp .env.example .env"
+    },
+    {
+      "title": "Start and seed PostgreSQL",
+      "commands": "docker compose up -d --wait\nnpm run db:setup",
+      "note": "The seed creates five products and yesterday's orders, including the duplicated one, in the challenge_020 schema."
+    },
+    {
+      "title": "Run the API and replay MockPay",
+      "commands": "npm run api\nnpm run mockpay\nnpm run mockpay -- burst",
+      "note": "Use two terminals. The API listens on 127.0.0.1:3020; the replay sends five payments, one to a remote postcode whose courier booking is slower than MockPay's timeout."
+    }
+  ],
+  "investigate": "Replay the payments, then compare MockPay's delivery log and the API log with the orders and shipments tables. Follow a webhook from WebhooksController through to the order and parcel inserts, and work out what happens when the same event arrives a second time, or twice at once. Keep the responses for new events as they are now.",
+  "testCommand": "npm test",
+  "verifyNote": "The webhook contract tests pass on the starter. The retry tests intentionally fail until the handler is idempotent: they deliver the same event repeatedly, five times at once and through MockPay's retry policy, and check for exactly one order and one parcel."
+}
